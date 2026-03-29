@@ -121,6 +121,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/empleados/{empleado}', [EmpleadoController::class, 'show']);
         Route::get('/empleados-vigentes', [EmpleadoController::class, 'vigentes']);
         Route::get('/empleados-cesados', [EmpleadoController::class, 'cesados']);
+        Route::get('/empleados-sctr', [EmpleadoController::class, 'vigentesSctr']);
         Route::get('/empleados/buscar/{termino}', [EmpleadoController::class, 'buscar']);
     });
     Route::middleware('permission:empleados.crear')->post('/empleados', [EmpleadoController::class, 'store']);

@@ -183,6 +183,26 @@ class EmpleadoController extends Controller
         return response()->json($empleados);
     }
 
+    public function vigentesSctr(): JsonResponse
+    {
+        $mesActual  = now()->month;
+        $anioActual = now()->year;
+
+        $empleados = Empleado::with(['cargo', 'area', 'turno'])
+            ->where(function ($q) use ($mesActual, $anioActual) {
+                $q->where('situacion_contractual', 'VIGENTE')
+                  ->orWhere(function ($q2) use ($mesActual, $anioActual) {
+                      $q2->where('situacion_contractual', 'CESADO')
+                         ->whereMonth('fecha_cese', $mesActual)
+                         ->whereYear('fecha_cese', $anioActual);
+                  });
+            })
+            ->orderBy('apellidos')
+            ->get();
+
+        return response()->json($empleados);
+    }
+
     public function cesados(Request $request): JsonResponse
     {
         $user  = $request->user();
