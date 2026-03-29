@@ -35,6 +35,7 @@ class EmpleadoController extends Controller
     {
         $user = $request->user();
         $query = Empleado::with(['cargo', 'area', 'turno', 'sistemaPension', 'descuentosJudiciales', 'contratoUnidad'])
+            ->withCount('contratosHistorial')
             ->orderBy('apellidos');
 
         if ($user->unidad && count($user->unidad) > 0) {
@@ -207,6 +208,7 @@ class EmpleadoController extends Controller
     {
         $user  = $request->user();
         $query = Empleado::with(['cargo', 'area'])
+            ->withCount('contratosHistorial')
             ->cesados()
             ->orderBy('fecha_cese', 'desc');
 
@@ -229,12 +231,31 @@ class EmpleadoController extends Controller
 
     public function cesar(Request $request, Empleado $empleado): JsonResponse
     {
+        $fechaCese  = $request->input('fecha_cese', now()->toDateString());
+        $motivoCese = $request->input('motivo_cese', null);
+
+        // 1. Actualizar empleado
         $empleado->update([
             'situacion_contractual' => 'CESADO',
-            'fecha_cese' => $request->input('fecha_cese', now()->toDateString()),
-            'motivo_cese' => $request->input('motivo_cese', null),
+            'fecha_cese'            => $fechaCese,
+            'motivo_cese'           => $motivoCese,
         ]);
-        return response()->json($empleado);
+
+        // 2. Sincronizar contratos_historial: cerrar el contrato vigente actual
+        $contratoVigente = ContratoHistorial::where('empleado_id', $empleado->id)
+            ->where('situacion', 'VIGENTE')
+            ->orderBy('contrato_numero', 'desc')
+            ->first();
+
+        if ($contratoVigente) {
+            $contratoVigente->update([
+                'situacion'   => 'CESADO',
+                'fecha_cese'  => $fechaCese,
+                'motivo_cese' => $motivoCese ?? 'Cese registrado',
+            ]);
+        }
+
+        return response()->json($empleado->fresh()->load(['cargo', 'area']));
     }
 
     public function amonestacion(Request $request, Empleado $empleado): JsonResponse
