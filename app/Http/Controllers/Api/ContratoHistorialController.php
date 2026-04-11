@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ContratoHistorial;
 use App\Models\Empleado;
+use App\Models\EmpleadoSueldoPeriodo;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -72,6 +73,17 @@ class ContratoHistorialController extends Controller
 
         $contrato = ContratoHistorial::create($data);
 
+        // Sincronizar sueldo por periodo
+        if (!empty($data['sueldo'])) {
+            EmpleadoSueldoPeriodo::sincronizarDesdeContrato(
+                $contrato->empleado_id,
+                (float) $data['sueldo'],
+                $contrato->fecha_inicio,
+                $contrato->fecha_fin,
+                $contrato->id
+            );
+        }
+
         return response()->json($contrato->load('empleado:id,codigo_trabajador,apellidos,nombres,dni'), 201);
     }
 
@@ -89,13 +101,13 @@ class ContratoHistorialController extends Controller
             'tipo_contrato' => 'nullable|string|max:50',
             'cargo' => 'nullable|string|max:150',
             'area' => 'nullable|string|max:150',
-            'sueldo' => 'nullable|numeric|min:0',
             'situacion' => 'nullable|string|in:VIGENTE,CESADO',
             'motivo_cese' => 'nullable|string|max:255',
             'observaciones' => 'nullable|string',
         ]);
 
-        $contrato->update($request->all());
+        // No incluir sueldo en contratos_historial — va a empleado_sueldo_periodo
+        $contrato->update($request->except(['sueldo', 'sueldo_base']));
 
         return response()->json($contrato);
     }
@@ -125,7 +137,6 @@ class ContratoHistorialController extends Controller
             'fecha_inicio' => $request->fecha_inicio,
             'fecha_fin' => $request->fecha_fin,
             'tipo_contrato' => $request->tipo_contrato ?? $contrato->tipo_contrato,
-            'sueldo' => $request->sueldo_base ?? $contrato->sueldo,
             'estado_proceso' => ContratoHistorial::ESTADO_PENDIENTE_FIRMA,
         ];
         if ($request->cargo_id) {
@@ -149,6 +160,15 @@ class ContratoHistorialController extends Controller
         if ($request->categoria)     $updateData['categoria']     = $request->categoria;
 
         $empleado->update($updateData);
+
+        // Sincronizar sueldo por periodo con los nuevos datos del contrato
+        EmpleadoSueldoPeriodo::sincronizarDesdeContrato(
+            $empleado->id,
+            (float) ($request->sueldo_base ?? $empleado->sueldo_base),
+            $request->fecha_inicio,
+            $request->fecha_fin,
+            $contrato->id
+        );
 
         return response()->json([
             'message' => 'Renovación actualizada correctamente',
@@ -246,7 +266,6 @@ class ContratoHistorialController extends Controller
             'area' => $request->area_id 
                 ? \App\Models\Area::find($request->area_id)?->nombre 
                 : $empleado->area?->nombre,
-            'sueldo' => $request->sueldo_base ?? $empleado->sueldo_base,
             'situacion' => 'VIGENTE',
             'estado_proceso' => ContratoHistorial::ESTADO_PENDIENTE_FIRMA,
             'decidido_por' => auth()->id(),
@@ -271,6 +290,15 @@ class ContratoHistorialController extends Controller
         if ($request->categoria)   $updateData['categoria']   = $request->categoria;
 
         $empleado->update($updateData);
+
+        // Sincronizar sueldo por periodo para el nuevo contrato renovado
+        EmpleadoSueldoPeriodo::sincronizarDesdeContrato(
+            $empleado->id,
+            (float) ($request->sueldo_base ?? $empleado->sueldo_base),
+            $request->fecha_inicio,
+            $request->fecha_fin,
+            $nuevoContrato->id
+        );
 
         return response()->json([
             'message' => 'Contrato renovado exitosamente',
@@ -454,7 +482,7 @@ class ContratoHistorialController extends Controller
                 continue;
             }
 
-            ContratoHistorial::create([
+            $nuevoContrato = ContratoHistorial::create([
                 'empleado_id' => $empleado->id,
                 'contrato_numero' => 1,
                 'fecha_inicio' => $empleado->contrato_inicio ?? $empleado->fecha_ingreso,
@@ -463,11 +491,22 @@ class ContratoHistorialController extends Controller
                 'tipo_contrato' => $empleado->tipo_contrato,
                 'cargo' => $empleado->cargo?->nombre,
                 'area' => $empleado->area?->nombre,
-                'sueldo' => $empleado->sueldo_base,
                 'situacion' => $empleado->situacion_contractual === 'CESADO' ? 'CESADO' : 'VIGENTE',
                 'motivo_cese' => $empleado->motivo_cese,
                 'registrado_por' => auth()->id() ?? 1,
             ]);
+
+            // Sincronizar sueldo por periodo
+            $fechaInicioContrato = $empleado->contrato_inicio ?? $empleado->fecha_ingreso;
+            if ($empleado->sueldo_base && $fechaInicioContrato) {
+                EmpleadoSueldoPeriodo::sincronizarDesdeContrato(
+                    $empleado->id,
+                    (float) $empleado->sueldo_base,
+                    $fechaInicioContrato,
+                    $empleado->contrato_fin,
+                    $nuevoContrato->id
+                );
+            }
             $count++;
         }
 

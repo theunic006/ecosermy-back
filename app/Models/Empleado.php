@@ -134,6 +134,11 @@ class Empleado extends Model
         return $this->hasMany(VacacionesControl::class)->orderBy('anio_laboral');
     }
 
+    public function historialCeses()
+    {
+        return $this->hasMany(EmpleadoCeseHistorial::class)->orderBy('created_at', 'desc');
+    }
+
     // ===== Accessors =====
 
     public function getNombreCompletoAttribute(): string

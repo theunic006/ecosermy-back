@@ -34,7 +34,6 @@ class ContratoHistorial extends Model
         'tipo_contrato',
         'cargo',
         'area',
-        'sueldo',
         'situacion',
         'motivo_cese',
         'observaciones',
@@ -52,7 +51,6 @@ class ContratoHistorial extends Model
         'fecha_fin'      => 'date',
         'fecha_cese'     => 'date',
         'fecha_decision' => 'date',
-        'sueldo'         => 'decimal:2',
     ];
 
     // ===== Relaciones =====

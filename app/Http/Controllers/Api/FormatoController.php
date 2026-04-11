@@ -3,8 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\Empleado;
-use App\Models\EmpleadoExtra;
-use App\Models\Periodo;
+use App\Models\Planilla;
+use App\Models\PlanillaDetalle;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -16,15 +16,13 @@ class FormatoController
      */
     public function afpnet(int $mes, int $anio): JsonResponse
     {
-        $periodo = Periodo::where('mes', $mes)->where('anio', $anio)->first();
-
         // Solo empleados AFP (excluir ONP)
         $empleados = Empleado::with(['sistemaPension'])
             ->whereHas('sistemaPension', function ($q) {
                 $q->where('tipo', 'AFP');
             })
             ->where(function ($q) use ($mes, $anio) {
-                $q->where('situacion_contractual', 'VIGENTE')
+                $q->whereIn('situacion_contractual', ['VIGENTE', 'NUEVO', 'SUSPENDIDO'])
                   ->orWhere(function ($q2) use ($mes, $anio) {
                       $q2->where('situacion_contractual', 'CESADO')
                          ->whereMonth('fecha_cese', $mes)
@@ -46,24 +44,26 @@ class FormatoController
 
         $empleadoIds = $empleados->pluck('id')->toArray();
 
-        // Cargar extras del periodo para rem_bruta
-        $extras = collect();
-        if ($periodo) {
-            $extras = EmpleadoExtra::where('periodo_id', $periodo->id)
+        // 1. Cargar detalles de planilla aprobada del mes (única fuente)
+        $planilla = Planilla::where('mes', $mes)->where('anio', $anio)->first();
+        $planillaDetalles = collect();
+        if ($planilla) {
+            $planillaDetalles = PlanillaDetalle::where('planilla_id', $planilla->id)
                 ->whereIn('empleado_id', $empleadoIds)
                 ->get()
                 ->keyBy('empleado_id');
         }
 
-        $resultado = $empleados->values()->map(function ($emp, $idx) use ($extras, $mes, $anio) {
+        $resultado = $empleados->values()->map(function ($emp, $idx) use ($planillaDetalles, $mes, $anio) {
             // Split apellidos con soporte de partículas compuestas (DE LA, DEL, etc.)
             [$apellidoPaterno, $apellidoMaterno] = $this->splitApellidos($emp->apellidos ?? '');
 
-            $extra = $extras->get($emp->id);
-            // Remuneración asegurable: rem_bruta del periodo si existe, sino sueldo_base
-            $remAsegurable = ($extra && $extra->rem_bruta > 0)
-                ? $extra->rem_bruta
-                : $emp->sueldo_base;
+            // Remuneración asegurable: siempre desde la planilla calculada (remuneracion_computable - bono_regular)
+            // Si no existe planilla para ese empleado en el mes → 0
+            $detalle = $planillaDetalles->get($emp->id);
+            $remAsegurable = $detalle
+                ? (float)$detalle->remuneracion_computable - (float)($detalle->bono_regular ?? 0)
+                : 0;
 
             // Inicio RL: S si fecha_ingreso es en este mes/año
             $inicioRL = 'N';

@@ -138,8 +138,14 @@ class VacacionesController extends Controller
                 continue; // Sin fecha de ingreso no se puede calcular
             }
 
+            // CORRECCIÓN: Si el empleado está CESADO, calcular hasta su fecha de cese, no hasta hoy
+            $fechaCalculoAntiguedad = $corte; // Por defecto usar fecha de corte general (hoy o fin de año)
+            if ($emp->situacion_contractual === 'CESADO' && $emp->fecha_cese) {
+                $fechaCalculoAntiguedad = Carbon::parse($emp->fecha_cese);
+            }
+
             // Antigüedad en años y meses
-            $diff = $fechaIngreso->diff($corte);
+            $diff = $fechaIngreso->diff($fechaCalculoAntiguedad);
             $aniosAntiguedad = $diff->y;
             $mesesAntiguedad = $diff->m;
             $diasAntiguedad = $diff->d;

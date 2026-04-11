@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\EmpleadoRequest;
 use App\Models\ContratoHistorial;
 use App\Models\Empleado;
+use App\Models\EmpleadoCeseHistorial;
 use App\Exports\PlantillaEmpleadosExport;
 use App\Imports\EmpleadosImport;
 use Illuminate\Http\JsonResponse;
@@ -100,6 +101,44 @@ class EmpleadoController extends Controller
         // Auto-setear val_essalud_vida según essalud_vida
         $data['val_essalud_vida'] = !empty($data['essalud_vida']) ? 5.00 : 0;
 
+        // ── Detectar cambio de situación contractual (reactivación de cese) ──
+        $situacionAnterior = $empleado->situacion_contractual;
+        $situacionNueva = $data['situacion_contractual'] ?? $situacionAnterior;
+
+        if ($situacionAnterior === 'CESADO' && $situacionNueva !== 'CESADO') {
+            // Registrar reactivación en el historial
+            EmpleadoCeseHistorial::create([
+                'empleado_id'          => $empleado->id,
+                'accion'               => 'REACTIVACION',
+                'fecha_cese'           => $empleado->fecha_cese,
+                'motivo_cese'          => $empleado->motivo_cese,
+                'fecha_reactivacion'   => now()->toDateString(),
+                'motivo_reactivacion'  => 'Reactivación desde gestión de personal',
+                'situacion_anterior'   => $situacionAnterior,
+                'situacion_nueva'      => $situacionNueva,
+                'registrado_por'       => auth()->id(),
+            ]);
+
+            // Limpiar campos de cese
+            $data['fecha_cese'] = null;
+            $data['motivo_cese'] = null;
+
+            // Reabrir contrato en contratos_historial si el último estaba cesado
+            $ultimoContrato = ContratoHistorial::where('empleado_id', $empleado->id)
+                ->where('situacion', 'CESADO')
+                ->orderBy('contrato_numero', 'desc')
+                ->first();
+
+            if ($ultimoContrato) {
+                $ultimoContrato->update([
+                    'situacion'   => 'VIGENTE',
+                    'fecha_cese'  => null,
+                    'motivo_cese' => null,
+                ]);
+            }
+        }
+        // ─────────────────────────────────────────────────────────────────
+
         $empleado->update($data);
         $empleado->load(['cargo', 'area']);
 
@@ -178,7 +217,7 @@ class EmpleadoController extends Controller
     public function vigentes(): JsonResponse
     {
         $empleados = Empleado::with(['cargo', 'area', 'turno'])
-            ->vigentes()
+            ->whereIn('situacion_contractual', ['VIGENTE', 'NUEVO'])
             ->orderBy('apellidos')
             ->get();
         return response()->json($empleados);
@@ -186,18 +225,7 @@ class EmpleadoController extends Controller
 
     public function vigentesSctr(): JsonResponse
     {
-        $mesActual  = now()->month;
-        $anioActual = now()->year;
-
         $empleados = Empleado::with(['cargo', 'area', 'turno'])
-            ->where(function ($q) use ($mesActual, $anioActual) {
-                $q->where('situacion_contractual', 'VIGENTE')
-                  ->orWhere(function ($q2) use ($mesActual, $anioActual) {
-                      $q2->where('situacion_contractual', 'CESADO')
-                         ->whereMonth('fecha_cese', $mesActual)
-                         ->whereYear('fecha_cese', $anioActual);
-                  });
-            })
             ->orderBy('apellidos')
             ->get();
 
@@ -206,18 +234,27 @@ class EmpleadoController extends Controller
 
     public function cesados(Request $request): JsonResponse
     {
-        $user  = $request->user();
         $query = Empleado::with(['cargo', 'area'])
-            ->withCount('contratosHistorial')
-            ->cesados()
+            ->withCount(['contratosHistorial', 'historialCeses'])
+            ->where('situacion_contractual', 'CESADO')
             ->orderBy('fecha_cese', 'desc');
 
-        // Filtrar por unidades permitidas del usuario
-        if ($user->unidad && count($user->unidad) > 0) {
-            $query->whereIn('unidad', $user->unidad);
-        }
-
         return response()->json($query->get());
+    }
+
+    public function cesadosPorMes(): JsonResponse
+    {
+        $datos = Empleado::selectRaw(
+                'YEAR(fecha_cese) as anio, MONTH(fecha_cese) as mes, COUNT(*) as total'
+            )
+            ->where('situacion_contractual', 'CESADO')
+            ->whereNotNull('fecha_cese')
+            ->groupBy('anio', 'mes')
+            ->orderBy('anio', 'desc')
+            ->orderBy('mes', 'desc')
+            ->get();
+
+        return response()->json($datos);
     }
 
     public function buscar(string $termino): JsonResponse
@@ -233,6 +270,7 @@ class EmpleadoController extends Controller
     {
         $fechaCese  = $request->input('fecha_cese', now()->toDateString());
         $motivoCese = $request->input('motivo_cese', null);
+        $situacionAnterior = $empleado->situacion_contractual;
 
         // 1. Actualizar empleado
         $empleado->update([
@@ -241,7 +279,18 @@ class EmpleadoController extends Controller
             'motivo_cese'           => $motivoCese,
         ]);
 
-        // 2. Sincronizar contratos_historial: cerrar el contrato vigente actual
+        // 2. Registrar en historial de ceses
+        EmpleadoCeseHistorial::create([
+            'empleado_id'        => $empleado->id,
+            'accion'             => 'CESE',
+            'fecha_cese'         => $fechaCese,
+            'motivo_cese'        => $motivoCese,
+            'situacion_anterior' => $situacionAnterior,
+            'situacion_nueva'    => 'CESADO',
+            'registrado_por'     => auth()->id(),
+        ]);
+
+        // 3. Sincronizar contratos_historial: cerrar el contrato vigente actual
         $contratoVigente = ContratoHistorial::where('empleado_id', $empleado->id)
             ->where('situacion', 'VIGENTE')
             ->orderBy('contrato_numero', 'desc')
@@ -256,6 +305,19 @@ class EmpleadoController extends Controller
         }
 
         return response()->json($empleado->fresh()->load(['cargo', 'area']));
+    }
+
+    /**
+     * Obtener historial de ceses/reactivaciones de un empleado
+     */
+    public function historialCeses(Empleado $empleado): JsonResponse
+    {
+        $historial = EmpleadoCeseHistorial::where('empleado_id', $empleado->id)
+            ->with('registradoPor:id,name')
+            ->orderBy('created_at', 'desc')
+            ->get();
+
+        return response()->json($historial);
     }
 
     public function amonestacion(Request $request, Empleado $empleado): JsonResponse

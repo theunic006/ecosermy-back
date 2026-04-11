@@ -23,12 +23,15 @@ class Liquidacion extends Model
         'vacaciones_dias_pendientes', 'vacaciones_no_gozadas',
         'vacaciones_truncas_meses', 'vacaciones_truncas_dias', 'vacaciones_truncas',
         'vacaciones_base', 'vacaciones_descuento_pension', 'vacaciones_neto',
+        'incluir_vacaciones_pendientes', 'vacaciones_dias_disponibles', 'vacaciones_periodos_pendientes',
         // Gratificación
         'gratificacion_semestre', 'gratificacion_meses', 'gratificacion_dias',
         'gratificacion_trunca', 'bonif_extraordinaria',
         // Indemnización y totales
         'aplica_indemnizacion', 'indemnizacion',
-        'total_ingresos', 'adelantos_pendientes', 'otros_descuentos', 'otros_ingresos', 'total_descuentos', 'total_neto',
+        'total_ingresos', 'adelantos_pendientes', 'otros_descuentos',
+        'otros_ingresos', 'otros_ingresos_descripcion', 'otros_ingresos_descuento_pension',
+        'total_descuentos', 'total_neto',
         'estado', 'creado_por', 'aprobado_por', 'fecha_aprobacion', 'observaciones',
     ];
 
@@ -54,6 +57,7 @@ class Liquidacion extends Model
         'adelantos_pendientes' => 'decimal:2',
         'otros_descuentos' => 'decimal:2',
         'otros_ingresos' => 'decimal:2',
+        'otros_ingresos_descuento_pension' => 'decimal:2',
         'total_descuentos' => 'decimal:2',
         'total_neto' => 'decimal:2',
         'aplica_indemnizacion' => 'boolean',
@@ -62,11 +66,14 @@ class Liquidacion extends Model
         'vacaciones_dias_pendientes' => 'integer',
         'vacaciones_truncas_meses' => 'integer',
         'vacaciones_truncas_dias' => 'integer',
+        'vacaciones_dias_disponibles' => 'integer',
         'gratificacion_meses' => 'integer',
         'gratificacion_dias' => 'integer',
         'tiempo_servicio_anos' => 'integer',
         'tiempo_servicio_meses' => 'integer',
         'tiempo_servicio_dias' => 'integer',
+        'incluir_vacaciones_pendientes' => 'boolean',
+        'vacaciones_periodos_pendientes' => 'json',
     ];
 
     // ===== Relaciones =====

@@ -27,8 +27,11 @@ class BoletaService
             ->where('periodo_id', $planilla->periodo_id)
             ->first();
 
+        // ── Sueldo histórico del período (guardado al calcular planilla) ──────
+        $sueldoDelPeriodo = (float) ($detalle->sueldo_base ?? $empleado->sueldo_base);
+
         // ── Jornal diario ──────────────────────────────────────────────────────
-        $jornal = $empleado->sueldo_base / 30;
+        $jornal = $sueldoDelPeriodo / 30;
 
         // ── Conteos desde empleado_extras ──────────────────────────────────────
         $cntLT      = (int) ($empleadoExtra->lt       ?? 0); // TRABAJO DÍA LIBRE
@@ -51,12 +54,12 @@ class BoletaService
         // ── Jornal Básico = sueldo completo (30 días) ─────────────────────────
         // Se muestra el sueldo íntegro; la reducción por días no trabajados
         // (P, R, medio día, etc.) aparece como descuento "DÍAS NO TRABAJADOS".
-        $remBasicaDisplay = (float) $empleado->sueldo_base;
+        $remBasicaDisplay = $sueldoDelPeriodo;
 
         // ── Días no trabajados = diferencia entre sueldo íntegro y la
         //    remuneración básica proporcional que calculó PlanillaService.
         $descDiasNoTrab = max(0, round(
-            $empleado->sueldo_base - (float) ($detalle->remuneracion_basica ?? 0), 2
+            $sueldoDelPeriodo - (float) ($detalle->remuneracion_basica ?? 0), 2
         ));
 
         // Faltas y suspensiones: usar los montos calculados por PlanillaService
@@ -97,7 +100,7 @@ class BoletaService
                 'area' => $empleado->area->nombre ?? '',
                 'unidad' => $empleado->unidad ?? '',
                 'categoria' => $empleado->categoria ?? '',
-                'sueldo_base' => $empleado->sueldo_base,
+                'sueldo_base' => $sueldoDelPeriodo,
                 'fecha_ingreso' => $empleado->fecha_ingreso ? $empleado->fecha_ingreso->format('d/m/Y') : '',
                 'situacion' => $empleado->situacion_contractual ?? 'ACTIVO',
                 'direccion' => $empleado->direccion ?? '',
@@ -143,20 +146,20 @@ class BoletaService
             'aportes_empleador' => [
                 ['concepto' => 'PÓLIZA DE SEGURO - D. LEG. 688', 'monto' => 0],
                 ['concepto' => 'ESSALUD (REGULAR) TRAB',         'monto' => $detalle->essalud],
-                ['concepto' => 'SCTR SALUD',    'monto' => round($empleado->sueldo_base * 0.006  * 1.18,   2)],
-                ['concepto' => 'SCTR PENSIÓN',  'monto' => round($empleado->sueldo_base * 0.009  * 1.2154, 2)],
-                ['concepto' => 'VIDA LEY',      'monto' => round($empleado->sueldo_base * 0.0057 * 1.18,   2)],
+                ['concepto' => 'SCTR SALUD',    'monto' => round($sueldoDelPeriodo * 0.006  * 1.18,   2)],
+                ['concepto' => 'SCTR PENSIÓN',  'monto' => round($sueldoDelPeriodo * 0.009  * 1.2154, 2)],
+                ['concepto' => 'VIDA LEY',      'monto' => round($sueldoDelPeriodo * 0.0057 * 1.18,   2)],
             ],
-            'resumen' => (function () use ($detalle, $empleado, $descDiasNoTrab) {
+            'resumen' => (function () use ($detalle, $sueldoDelPeriodo, $descDiasNoTrab) {
                 return [
                     'total_ingresos'   => round((float) ($detalle->total_ingresos ?? 0) + $descDiasNoTrab, 2),
                     'total_descuentos' => round((float) ($detalle->total_descuentos ?? 0) + $descDiasNoTrab, 2),
                     'neto_pagar'       => (float) ($detalle->neto_pagar ?? 0),
                     'total_aportes'    => round(
                         ($detalle->essalud ?? 0)
-                        + ($empleado->sueldo_base * 0.006  * 1.18)
-                        + ($empleado->sueldo_base * 0.009  * 1.2154)
-                        + ($empleado->sueldo_base * 0.0057 * 1.18),
+                        + ($sueldoDelPeriodo * 0.006  * 1.18)
+                        + ($sueldoDelPeriodo * 0.009  * 1.2154)
+                        + ($sueldoDelPeriodo * 0.0057 * 1.18),
                         2
                     ),
                 ];

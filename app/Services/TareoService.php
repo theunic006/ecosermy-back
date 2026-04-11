@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Asistencia;
 use App\Models\ContratoHistorial;
 use App\Models\Empleado;
+use App\Models\EmpleadoSueldoPeriodo;
 use App\Models\Periodo;
 use App\Models\EmpleadoExtra;
 use App\Models\HoraExtraDetalle;
@@ -90,21 +91,13 @@ class TareoService
             ->get()
             ->groupBy('empleado_id');
 
-        // Sueldo histórico: buscar en contratos_historial el contrato activo en este mes/año.
-        // Ej: empleado con sueldo 1600 en marzo y contrato nuevo en abril (2600)
-        //     → tareo de marzo muestra 1600, tareo de abril muestra 2600.
-        $primerDia = Carbon::create($anio, $mes, 1)->format('Y-m-d');
-        $ultimoDia  = Carbon::create($anio, $mes)->endOfMonth()->format('Y-m-d');
-        $sueldosHistoricos = ContratoHistorial::whereIn('empleado_id', $empleadoIds)
-            ->where('fecha_inicio', '<=', $ultimoDia)
-            ->where(function ($q) use ($primerDia) {
-                $q->where('fecha_fin', '>=', $primerDia)
-                  ->orWhereNull('fecha_fin');
-            })
-            ->orderBy('fecha_inicio', 'desc')   // contrato más reciente que cubre el mes
+        // Sueldo histórico: leer de empleado_sueldo_periodo (tabla directa por periodo).
+        // Fallback a contratos_historial si no existe registro en la nueva tabla.
+        $sueldosHistoricos = EmpleadoSueldoPeriodo::whereIn('empleado_id', $empleadoIds)
+            ->where('periodo_id', $periodo->id)
             ->get()
-            ->groupBy('empleado_id')
-            ->map(fn ($contratos) => $contratos->first()->sueldo);   // sueldo del contrato activo
+            ->keyBy('empleado_id')
+            ->map(fn ($r) => (float) $r->sueldo_base);
 
         // Obtener cuotas de adelantos asignadas a este periodo (columna "Adelanto" en tareo)
         // Solo muestra lo asignado al mes exacto — refleja el mismo valor que "Desc por Adelanto" en planilla
@@ -221,6 +214,7 @@ class TareoService
                 'id' => $empleado->id,
                 'codigo' => $empleado->codigo_trabajador,
                 'nombre_completo' => $empleado->nombre_completo,
+                'dni' => $empleado->dni ?? '',
                 'situacion_contractual' => $empleado->situacion_contractual ?? 'VIGENTE',
                 'bono_regular' => $empleado->bono_regular ?? 0,
                 'contrato_inicio' => $empleado->contrato_inicio ? $empleado->contrato_inicio->format('Y-m-d') : null,

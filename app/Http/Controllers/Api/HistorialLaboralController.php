@@ -144,11 +144,22 @@ class HistorialLaboralController extends Controller
         $empleado = Empleado::findOrFail($empleadoId);
         $vacaciones = VacacionesControl::delEmpleado($empleadoId)->get();
 
+        // Calcular antigüedad en años
+        $antiguedadAnios = 0;
+        if ($empleado->fecha_ingreso) {
+            $fechaIngreso = \Carbon\Carbon::parse($empleado->fecha_ingreso);
+            $fechaCese = $empleado->fecha_cese ? \Carbon\Carbon::parse($empleado->fecha_cese) : \Carbon\Carbon::today();
+            $antiguedadAnios = $fechaIngreso->diffInYears($fechaCese);
+        }
+
         // Resumen
         $totalPendientes = $vacaciones->sum('dias_pendientes');
         $totalGozados = $vacaciones->sum('dias_gozados');
         $totalVendidos = $vacaciones->sum('dias_vendidos');
         $vencidos = $vacaciones->where('estado', 'VENCIDO')->count();
+        
+        // Calcular jornal diario (sueldo base / 30)
+        $jornalDiario = $empleado->sueldo_base ? ($empleado->sueldo_base / 30) : 0;
 
         return response()->json([
             'vacaciones' => $vacaciones,
@@ -157,6 +168,17 @@ class HistorialLaboralController extends Controller
                 'total_dias_gozados' => $totalGozados,
                 'total_dias_vendidos' => $totalVendidos,
                 'periodos_vencidos' => $vencidos,
+                'antiguedad_anios' => $antiguedadAnios,
+                'gozados_totales' => $totalGozados,
+            ],
+            'empleado' => [
+                'id' => $empleado->id,
+                'nombres' => $empleado->nombres,
+                'apellidos' => $empleado->apellidos,
+                'sueldo_base' => $empleado->sueldo_base,
+                'jornal_diario' => $jornalDiario,
+                'antiguedad_anios' => $antiguedadAnios,
+                'gozados_totales' => $totalGozados,
             ],
         ]);
     }

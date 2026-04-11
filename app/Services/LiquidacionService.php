@@ -15,8 +15,10 @@ class LiquidacionService
      */
     /**
      * @param float $promGratificacion  Promedio de gratificación percibida (1/6) — único campo manual
+     * @param bool $incluirVacacionesPendientes  Si incluye vacaciones de periodos anteriores
+     * @param int $vacacionesDiasEditable  Días de vacaciones pendientes (editable por usuario)
      */
-    public function calcular(Empleado $empleado, string $motivoCese, ?string $fechaCeseStr = null, float $otrosDescuentos = 0, float $promGratificacion = 0, float $otrosIngresos = 0): Liquidacion
+    public function calcular(Empleado $empleado, string $motivoCese, ?string $fechaCeseStr = null, float $otrosDescuentos = 0, float $promGratificacion = 0, float $otrosIngresos = 0, string $otrosIngresosDesc = '', bool $incluirVacacionesPendientes = true, int $vacacionesDiasEditable = null): Liquidacion
     {
         $fechaCese    = $fechaCeseStr ? Carbon::parse($fechaCeseStr) : ($empleado->fecha_cese ?? now());
         $fechaIngreso = $empleado->fecha_ingreso;
@@ -38,8 +40,8 @@ class LiquidacionService
 
         // ===== VACACIONES (usa baseVacaciones + aplica descuento AFP/ONP) =====
         $sistemaPension = $empleado->sistemaPension; // requiere eager load
-        [$vacDiasPendientes, $vacNoGozadas, $vacTruncasMeses, $vacTruncasDias, $vacTruncas, $vacDescPension, $vacNeto] =
-            $this->calcularVacaciones($fechaIngreso, $fechaCese, $baseVacaciones, $sistemaPension);
+        [$vacDiasPendientes, $vacNoGozadas, $vacTruncasMeses, $vacTruncasDias, $vacTruncas, $vacDescPension, $vacNeto, $vacDiasDisponibles, $vacPeriodos] =
+            $this->calcularVacaciones($fechaIngreso, $fechaCese, $baseVacaciones, $sistemaPension, $empleado->id, $incluirVacacionesPendientes, $vacacionesDiasEditable);
 
         // ===== GRATIFICACIÓN TRUNCA (usa solo Sueldo + AF, sin Prom. Grat.) =====
         [$gratSemestre, $gratMeses, $gratDias, $gratTrunca, $bonifExtra] =
@@ -56,10 +58,25 @@ class LiquidacionService
             ->whereIn('estado', ['PENDIENTE', 'EN_PAGO'])
             ->sum('saldo_pendiente');
 
+        // ===== AFP/ONP SOBRE OTROS INGRESOS =====
+        $otrosIngresosDescPension = 0.0;
+        if ($otrosIngresos > 0 && $sistemaPension) {
+            if ($sistemaPension->tipo === 'ONP') {
+                $tasaOtros = (float)($sistemaPension->aporte ?? 13) / 100;
+            } else {
+                $tasaOtros = (
+                    (float)($sistemaPension->aporte   ?? 10) +
+                    (float)($sistemaPension->comision ?? 0) +
+                    (float)($sistemaPension->seguro   ?? 0)
+                ) / 100;
+            }
+            $otrosIngresosDescPension = round($otrosIngresos * $tasaOtros, 2);
+        }
+
         // ===== TOTALES =====
-        // Vacaciones bruto como ingreso; descuento pensión como descuento adicional
+        // Vacaciones bruto como ingreso; descuentos pensión sobre vac + otros como descuentos
         $totalIngresos  = $ctsTrunca + $vacNoGozadas + $vacTruncas + $gratTrunca + $bonifExtra + $indemnizacion + $otrosIngresos;
-        $totalDescuentos = (float) $adelantosPendientes + $otrosDescuentos + $vacDescPension;
+        $totalDescuentos = (float) $adelantosPendientes + $otrosDescuentos + $vacDescPension + $otrosIngresosDescPension;
         $totalNeto = $totalIngresos - $totalDescuentos;
 
         // Etiqueta del sistema de pensión para los detalles
@@ -95,6 +112,9 @@ class LiquidacionService
                 'vacaciones_base'              => $baseVacaciones,
                 'vacaciones_descuento_pension' => $vacDescPension,
                 'vacaciones_neto'              => $vacNeto,
+                'incluir_vacaciones_pendientes' => $incluirVacacionesPendientes,
+                'vacaciones_dias_disponibles'  => $vacDiasDisponibles,
+                'vacaciones_periodos_pendientes' => $vacPeriodos,
                 // Gratificación
                 'gratificacion_semestre'       => $gratSemestre,
                 'gratificacion_meses'          => $gratMeses,
@@ -107,9 +127,11 @@ class LiquidacionService
                 // Totales
                 'total_ingresos'               => round($totalIngresos, 2),
                 'adelantos_pendientes'         => round($adelantosPendientes, 2),
-                'otros_descuentos'             => $otrosDescuentos,
-                'otros_ingresos'               => $otrosIngresos,
-                'total_descuentos'             => round($totalDescuentos, 2),
+                'otros_descuentos'                  => $otrosDescuentos,
+                'otros_ingresos'                    => $otrosIngresos,
+                'otros_ingresos_descripcion'        => $otrosIngresosDesc ?: null,
+                'otros_ingresos_descuento_pension'  => $otrosIngresosDescPension,
+                'total_descuentos'                  => round($totalDescuentos, 2),
                 'total_neto'                   => round($totalNeto, 2),
                 'creado_por'                   => auth()->id(),
             ]
@@ -179,58 +201,115 @@ class LiquidacionService
      * Base = solo Sueldo Básico + Asig. Familiar (sin Prom. Gratificación, según Excel).
      * Fórmula: (Base/12)×meses + (Base/360)×días
      * Aplica descuento AFP/ONP sobre el bruto.
+     * NUEVO: Incluye vacaciones pendientes de periodos anteriores desde vacaciones_control
      */
-    private function calcularVacaciones(Carbon $fechaIngreso, Carbon $fechaCese, float $baseVacaciones, ?object $sistemaPension): array
+    private function calcularVacaciones(Carbon $fechaIngreso, Carbon $fechaCese, float $baseVacaciones, ?object $sistemaPension, int $empleadoId, bool $incluirPendientes = true, ?int $diasEditables = null): array
     {
-        // El día de cese se cuenta como día trabajado (inclusivo)
+        // === 1. VACACIONES NO GOZADAS (periodos anteriores desde vacaciones_control) ===
+        $vacacionesPendientes = \App\Models\VacacionesControl::where('empleado_id', $empleadoId)
+            ->whereIn('estado', ['PENDIENTE', 'PARCIAL'])
+            ->get();
+
+        $diasDisponibles = 0;
+        $diasNoGozados = 0;
+        $montoNoGozadas = 0;
+        $periodosPendientes = [];
+        
+        foreach ($vacacionesPendientes as $periodo) {
+            $diasPendientes = $periodo->dias_pendientes;
+            $diasDisponibles += $diasPendientes;
+            $periodosPendientes[] = [
+                'anio_laboral' => $periodo->anio_laboral,
+                'periodo_inicio' => $periodo->periodo_inicio,
+                'periodo_fin' => $periodo->periodo_fin,
+                'dias_pendientes' => $diasPendientes,
+                'doble_pago' => $periodo->doble_pago,
+            ];
+        }
+        
+        // Si el usuario quiere incluir vacaciones pendientes
+        if ($incluirPendientes && $diasEditables > 0) {
+            // Usar los días editables directamente (ya vienen calculados desde el frontend)
+            // Frontend calcula: dias_acumulados (antigüedad × 30) - total_gozados
+            $diasNoGozados = $diasEditables;
+            
+            // Calcular monto simple: (Base/30) × días por cobrar
+            // El frontend ya restó los gozados, así que estos son los días reales por pagar
+            $montoNoGozadas = ($baseVacaciones / 30) * $diasNoGozados;
+            
+            // Si hay periodos vencidos con doble pago, aplicarlo proporcionalmente
+            $hayDoblePago = $vacacionesPendientes->contains('doble_pago', true);
+            if ($hayDoblePago) {
+                // Calcular cuántos días corresponden a periodos vencidos
+                $diasVencidos = 0;
+                $diasNormales = 0;
+                
+                foreach ($vacacionesPendientes as $periodo) {
+                    if ($diasNoGozados <= 0) break;
+                    
+                    $diasDelPeriodo = min($diasNoGozados, $periodo->dias_pendientes);
+                    
+                    if ($periodo->doble_pago) {
+                        $diasVencidos += $diasDelPeriodo;
+                    } else {
+                        $diasNormales += $diasDelPeriodo;
+                    }
+                    
+                    $diasNoGozados -= $diasDelPeriodo;
+                }
+                
+                // Recalcular monto con doble pago
+                $montoNoGozadas = (($baseVacaciones / 30) * $diasNormales) + 
+                                  (($baseVacaciones / 30) * $diasVencidos * 2);
+                
+                // Restaurar contador
+                $diasNoGozados = $diasEditables;
+            }
+        }
+        
+        // === 2. VACACIONES TRUNCAS (periodo actual incompleto) ===
         $ceseInclusive = $fechaCese->copy()->addDay();
         $anosCompletos = (int) $fechaIngreso->diffInYears($ceseInclusive);
-        $fechaCorte    = $fechaIngreso->copy()->addYears($anosCompletos);
-        $mesesTruncos  = (int) $fechaCorte->diffInMonths($ceseInclusive);  // IMPORTANTE: int para evitar fracciones
-
-        // Días sueltos después de los meses completos
+        $fechaCorte = $fechaIngreso->copy()->addYears($anosCompletos);
+        $mesesTruncos = (int) $fechaCorte->diffInMonths($ceseInclusive);
         $diasSueltos = (int) $fechaCorte->copy()->addMonths($mesesTruncos)->diffInDays($ceseInclusive);
 
-        $diasPendientesAnuales = 0;
-
-        // Fórmula: (Base/12)×meses + (Base/360)×días
-        // Condición: al menos 1 mes trabajado en el año actual
         $vacTruncas = 0;
         if ($mesesTruncos >= 1) {
             $vacTruncas = ($baseVacaciones / 12) * $mesesTruncos
                         + ($baseVacaciones / 360) * $diasSueltos;
         }
         $vacTruncas = round($vacTruncas, 2);
-
-        // Vacaciones no gozadas: se ajusta manualmente
-        $vacNoGozadas = 0;
-
-        // === DESCUENTO AFP/ONP sobre vacaciones truncas ===
+        
+        // === 3. TOTALES Y DESCUENTOS ===
+        $totalVacaciones = $montoNoGozadas + $vacTruncas;
+        
         $tasaPension = 0.0;
-        if ($sistemaPension && $vacTruncas > 0) {
+        if ($sistemaPension && $totalVacaciones > 0) {
             if ($sistemaPension->tipo === 'ONP') {
                 $tasaPension = (float)($sistemaPension->aporte ?? 13) / 100;
             } else {
-                // AFP: aporte + comisión + seguro (ej. 10 + 0 + 1.37 = 11.37%)
                 $tasaPension = (
-                    (float)($sistemaPension->aporte    ?? 10) +
-                    (float)($sistemaPension->comision  ?? 0) +
-                    (float)($sistemaPension->seguro    ?? 0)
+                    (float)($sistemaPension->aporte ?? 10) +
+                    (float)($sistemaPension->comision ?? 0) +
+                    (float)($sistemaPension->seguro ?? 0)
                 ) / 100;
             }
         }
 
-        $vacDescPension = round($vacTruncas * $tasaPension, 2);
-        $vacNeto        = round($vacTruncas - $vacDescPension, 2);
+        $vacDescPension = round($totalVacaciones * $tasaPension, 2);
+        $vacNeto = round($totalVacaciones - $vacDescPension, 2);
 
         return [
-            $diasPendientesAnuales,
-            round($vacNoGozadas, 2),
-            (int) $mesesTruncos,
-            (int) $diasSueltos,
-            $vacTruncas,
-            $vacDescPension,
-            $vacNeto,
+            (int) $diasNoGozados,          // días pendientes usados
+            round($montoNoGozadas, 2),     // monto vacaciones no gozadas
+            (int) $mesesTruncos,           // meses truncos
+            (int) $diasSueltos,            // días sueltos
+            $vacTruncas,                   // monto vacaciones truncas
+            $vacDescPension,               // descuento pensión sobre total
+            $vacNeto,                      // neto a pagar
+            (int) $diasDisponibles,        // días totales disponibles
+            $periodosPendientes,           // array de periodos pendientes
         ];
     }
 
@@ -278,6 +357,12 @@ class LiquidacionService
                     : $inicioMes->copy();
                 $gratDias = (int) $inicioEfectivo->diffInDays($fechaCese->copy()->startOfDay()) + 1;
                 break; // No seguir contando meses
+            }
+
+            // El ingreso ocurrió DESPUÉS del primer día del mes → mes incompleto al inicio
+            // (ej: ingresó el 9 de enero → enero no es mes completo)
+            if ($fechaIngreso->copy()->startOfDay()->gt($inicioMes)) {
+                continue; // No contar como mes completo
             }
 
             // Mes completo ✓
@@ -463,11 +548,27 @@ class LiquidacionService
 
         // Otros ingresos
         if (($liq->otros_ingresos ?? 0) > 0) {
+            $desc = $liq->otros_ingresos_descripcion ?: 'Ingresos adicionales';
             $detalles[] = [
                 'concepto'         => 'Otros ingresos',
                 'tipo'             => 'INGRESO',
                 'monto'            => $liq->otros_ingresos,
-                'formula_aplicada' => 'Dias no pagados y otros ingresos adicionales',
+                'formula_aplicada' => $desc,
+            ];
+        }
+
+        // Descuento AFP/ONP sobre otros ingresos
+        if (($liq->otros_ingresos_descuento_pension ?? 0) > 0) {
+            $etiquetaPension = $pensionNombre ?: 'AFP/ONP';
+            $tasa = ($liq->otros_ingresos > 0)
+                ? round(($liq->otros_ingresos_descuento_pension / $liq->otros_ingresos) * 100, 2)
+                : 0;
+            $detalles[] = [
+                'concepto'         => "Descuento {$etiquetaPension} — Otros Ingresos",
+                'tipo'             => 'DESCUENTO',
+                'monto'            => $liq->otros_ingresos_descuento_pension,
+                'base_calculo'     => $liq->otros_ingresos,
+                'formula_aplicada' => "Otros ingresos S/ {$liq->otros_ingresos} × {$tasa}%",
             ];
         }
 

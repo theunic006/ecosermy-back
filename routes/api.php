@@ -33,6 +33,9 @@ use App\Http\Controllers\Api\EmpleadoDocumentoController;
 use App\Http\Controllers\Api\ConceptoEmpleadoController;
 use App\Http\Controllers\Api\AmonestacionController;
 use App\Http\Controllers\Api\ContratoUnidadController;
+use App\Http\Controllers\Api\BackupController;
+use App\Http\Controllers\Api\FichaPersonalController;
+use App\Http\Controllers\Api\SueldosPeriodoController;
 
 // Rutas públicas
 Route::post('/login', [AuthController::class, 'login']);
@@ -121,6 +124,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/empleados/{empleado}', [EmpleadoController::class, 'show']);
         Route::get('/empleados-vigentes', [EmpleadoController::class, 'vigentes']);
         Route::get('/empleados-cesados', [EmpleadoController::class, 'cesados']);
+        Route::get('/empleados-cesados-por-mes', [EmpleadoController::class, 'cesadosPorMes']);
         Route::get('/empleados-sctr', [EmpleadoController::class, 'vigentesSctr']);
         Route::get('/empleados/buscar/{termino}', [EmpleadoController::class, 'buscar']);
     });
@@ -132,6 +136,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/empleados/{empleado}/contrato-unidad', [EmpleadoController::class, 'updateContratoUnidad']);
     });
     Route::middleware('permission:empleados.editar|tareo.registrar_cese')->put('/empleados/{empleado}/cesar', [EmpleadoController::class, 'cesar']);
+    Route::middleware('permission:empleados.ver')->get('/empleados/{empleado}/historial-ceses', [EmpleadoController::class, 'historialCeses']);
     Route::middleware('permission:empleados.eliminar')->delete('/empleados/{empleado}', [EmpleadoController::class, 'destroy']);
     Route::middleware('permission:empleados.eliminar')->patch('/empleados/{empleado}/reactivar', [EmpleadoController::class, 'reactivar']);
     Route::middleware('permission:empleados.ver')->get('/empleados-inactivos', [EmpleadoController::class, 'inactivos']);
@@ -358,6 +363,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/proximos-vencer', [ContratoDocumentoController::class, 'contratosProximosVencer']);
     });
 
+    // Backups de Base de Datos
+    Route::middleware('permission:configuracion.ver')->prefix('backups')->group(function () {
+        Route::get('/',                      [BackupController::class, 'index']);
+        Route::post('/crear',                [BackupController::class, 'crear']);
+        Route::get('/{filename}/descargar',  [BackupController::class, 'descargar']);
+        Route::delete('/{filename}',         [BackupController::class, 'eliminar']);
+    });
+
     // Cambios de Personal (tracking automático)
     Route::middleware('permission:cambios_personal.ver')->prefix('empleado-cambios')->group(function () {
         Route::get('/', [ContratoDocumentoController::class, 'indexCambios']);
@@ -373,4 +386,12 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/empleados/{empleadoId}/documentos', [EmpleadoDocumentoController::class, 'store']);
         Route::delete('/empleados/documentos/{id}', [EmpleadoDocumentoController::class, 'destroy']);
     });
+
+    // Ficha Personal (detalle completo del empleado)
+    Route::middleware('permission:ficha_personal.ver')->get('/ficha-personal/{empleadoId}', [FichaPersonalController::class, 'show']);
+
+    // Sueldos por Periodo (ver y editar sueldos de cada mes)
+    Route::middleware('permission:planilla.ver')->get('/sueldos-periodo', [SueldosPeriodoController::class, 'index']);
+    Route::middleware('permission:planilla.editar')->put('/sueldos-periodo/{detalleId}', [SueldosPeriodoController::class, 'update']);
+    Route::middleware('permission:planilla.editar')->put('/sueldos-periodo-masivo', [SueldosPeriodoController::class, 'updateMasivo']);
 });

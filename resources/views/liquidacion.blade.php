@@ -417,6 +417,41 @@
     </div>
     @endif
 
+    {{-- ═══ 7. OTROS INGRESOS ═══ --}}
+    @if(($liquidacion->otros_ingresos ?? 0) > 0)
+    <div class="seccion" style="background-color:#15803d;">7.- OTROS INGRESOS:</div>
+    <table class="calc-table" style="margin-top:2px;">
+        <tr>
+            <td style="padding-left:40px;">{{ $liquidacion->otros_ingresos_descripcion ?: 'Ingresos adicionales' }}</td>
+            <td class="money" style="width:120px;">{{ number_format($liquidacion->otros_ingresos, 2) }}</td>
+        </tr>
+        @if(($liquidacion->otros_ingresos_descuento_pension ?? 0) > 0)
+        @php
+            $otrosDescPensionPct = $liquidacion->otros_ingresos > 0
+                ? number_format(($liquidacion->otros_ingresos_descuento_pension / $liquidacion->otros_ingresos) * 100, 2)
+                : '0.00';
+            $otrosIngresosNeto = (float)$liquidacion->otros_ingresos - (float)($liquidacion->otros_ingresos_descuento_pension ?? 0);
+        @endphp
+        <tr>
+            <td style="padding-left:40px;color:#dc2626;">Descuento {{ $pensionInfo['tipo'] ?? 'AFP/ONP' }} ({{ $otrosDescPensionPct }}%)</td>
+            <td class="money" style="width:120px;color:#dc2626;">({{ number_format($liquidacion->otros_ingresos_descuento_pension, 2) }})</td>
+        </tr>
+        <tr>
+            <td colspan="2">
+                <table class="formula-table"><tr>
+                    <td colspan="6"></td>
+                    <td class="result" style="width:100px;border-top:1px solid #1a1a1a;font-size:10px;background-color:#d1fae5;">{{ number_format($otrosIngresosNeto, 2) }}</td>
+                </tr></table>
+            </td>
+        </tr>
+        @endif
+    </table>
+    <div class="total-seccion clearfix" style="background-color:#15803d;">
+        <span class="tsl">TOTAL OTROS INGRESOS A PAGAR</span>
+        <span class="tsr">S/ {{ number_format(isset($otrosIngresosNeto) ? $otrosIngresosNeto : ($liquidacion->otros_ingresos ?? 0), 2) }}</span>
+    </div>
+    @endif
+
     {{-- ═══ DESCUENTOS ═══ --}}
     @if($liquidacion->adelantos_pendientes > 0 || $liquidacion->otros_descuentos > 0)
     <div class="seccion" style="background-color:#dc2626;">DESCUENTOS:</div>

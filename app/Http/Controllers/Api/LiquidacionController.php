@@ -55,12 +55,15 @@ class LiquidacionController extends Controller
     public function calcular(Request $request): JsonResponse
     {
         $request->validate([
-            'empleado_id'        => 'required|exists:empleados,id',
-            'motivo_cese'        => 'required|in:RENUNCIA,DESPIDO,MUTUO_ACUERDO,FIN_CONTRATO,JUBILACION',
-            'fecha_cese'         => 'required|date',
-            'otros_descuentos'   => 'nullable|numeric|min:0',
-            'prom_gratificacion' => 'nullable|numeric|min:0',
-            'otros_ingresos'     => 'nullable|numeric|min:0',
+            'empleado_id'                => 'required|exists:empleados,id',
+            'motivo_cese'                => 'required|in:RENUNCIA,DESPIDO,MUTUO_ACUERDO,FIN_CONTRATO,JUBILACION',
+            'fecha_cese'                 => 'required|date',
+            'otros_descuentos'           => 'nullable|numeric|min:0',
+            'prom_gratificacion'         => 'nullable|numeric|min:0',
+            'otros_ingresos'             => 'nullable|numeric|min:0',
+            'otros_ingresos_descripcion' => 'nullable|string|max:255',
+            'incluir_vacaciones_pendientes' => 'nullable|boolean',
+            'vacaciones_dias_pendientes'    => 'nullable|integer|min:0',
         ]);
 
         try {
@@ -72,7 +75,10 @@ class LiquidacionController extends Controller
                 $request->fecha_cese,
                 (float) ($request->otros_descuentos   ?? 0),
                 (float) ($request->prom_gratificacion ?? 0),
-                (float) ($request->otros_ingresos     ?? 0)
+                (float) ($request->otros_ingresos     ?? 0),
+                (string) ($request->otros_ingresos_descripcion ?? ''),
+                (bool) ($request->incluir_vacaciones_pendientes ?? true),
+                $request->vacaciones_dias_pendientes ?? null
             );
 
             $liquidacion->load('empleado.sistemaPension');
@@ -103,36 +109,57 @@ class LiquidacionController extends Controller
             'vacaciones_no_gozadas'      => 'nullable|numeric|min:0',
             'otros_descuentos'           => 'nullable|numeric|min:0',
             'otros_ingresos'             => 'nullable|numeric|min:0',
+            'otros_ingresos_descripcion' => 'nullable|string|max:255',
             'observaciones'              => 'nullable|string',
         ]);
 
         // Actualizar campos editables
         $campos = $request->only([
             'vacaciones_dias_pendientes', 'vacaciones_no_gozadas',
-            'otros_descuentos', 'otros_ingresos', 'observaciones',
+            'otros_descuentos', 'otros_ingresos', 'otros_ingresos_descripcion', 'observaciones',
         ]);
 
         $liquidacion->update($campos);
 
         // Recalcular totales
-        if (isset($campos['vacaciones_no_gozadas']) || isset($campos['otros_descuentos']) || isset($campos['otros_ingresos'])) {
-            $ingresos = $liquidacion->cts_trunca
+        if (isset($campos['vacaciones_no_gozadas']) || isset($campos['otros_descuentos']) || isset($campos['otros_ingresos']) || isset($campos['otros_ingresos_descripcion'])) {
+            // Cargar sistema de pensión para recalcular descuento sobre otros ingresos
+            $liquidacion->load('empleado.sistemaPension');
+            $sistema          = $liquidacion->empleado?->sistemaPension;
+            $otrosIngresosVal = (float) $liquidacion->otros_ingresos;
+
+            $tasaOtros = 0.0;
+            if ($sistema && $otrosIngresosVal > 0) {
+                if ($sistema->tipo === 'ONP') {
+                    $tasaOtros = (float)($sistema->aporte ?? 13) / 100;
+                } else {
+                    $tasaOtros = (
+                        (float)($sistema->aporte   ?? 10) +
+                        (float)($sistema->comision ?? 0) +
+                        (float)($sistema->seguro   ?? 0)
+                    ) / 100;
+                }
+            }
+            $otrosDescPension = round($otrosIngresosVal * $tasaOtros, 2);
+
+            $ingresos = (float) $liquidacion->cts_trunca
                 + (float) $liquidacion->vacaciones_no_gozadas
                 + (float) $liquidacion->vacaciones_truncas
                 + (float) $liquidacion->gratificacion_trunca
                 + (float) $liquidacion->bonif_extraordinaria
                 + (float) $liquidacion->indemnizacion
-                + (float) ($campos['otros_ingresos'] ?? $liquidacion->otros_ingresos);
-                + (float) $liquidacion->indemnizacion;
+                + $otrosIngresosVal;
 
             $descuentos = (float) $liquidacion->adelantos_pendientes
-                + (float) ($campos['otros_descuentos'] ?? $liquidacion->otros_descuentos)
-                + (float) ($liquidacion->vacaciones_descuento_pension ?? 0);
+                + (float) $liquidacion->otros_descuentos
+                + (float) ($liquidacion->vacaciones_descuento_pension ?? 0)
+                + $otrosDescPension;
 
             $liquidacion->update([
-                'total_ingresos'   => round($ingresos, 2),
-                'total_descuentos' => round($descuentos, 2),
-                'total_neto'       => round($ingresos - $descuentos, 2),
+                'otros_ingresos_descuento_pension' => $otrosDescPension,
+                'total_ingresos'                   => round($ingresos, 2),
+                'total_descuentos'                 => round($descuentos, 2),
+                'total_neto'                       => round($ingresos - $descuentos, 2),
             ]);
 
             // Regenerar detalles
@@ -385,10 +412,21 @@ class LiquidacionController extends Controller
             $detalles[] = ['concepto' => 'Otros descuentos', 'tipo' => 'DESCUENTO', 'monto' => $liq->otros_descuentos];
         }
         if (($liq->otros_ingresos ?? 0) > 0) {
+            $desc = $liq->otros_ingresos_descripcion ?: 'Ingresos adicionales';
             $detalles[] = [
                 'concepto' => 'Otros ingresos', 'tipo' => 'INGRESO',
                 'monto' => $liq->otros_ingresos,
-                'formula_aplicada' => 'Dias no pagados y otros ingresos adicionales',
+                'formula_aplicada' => $desc,
+            ];
+        }
+        if (($liq->otros_ingresos_descuento_pension ?? 0) > 0) {
+            $tasa = ($liq->otros_ingresos > 0)
+                ? round(($liq->otros_ingresos_descuento_pension / $liq->otros_ingresos) * 100, 2)
+                : 0;
+            $detalles[] = [
+                'concepto' => "Descuento {$pensionLabel} — Otros Ingresos", 'tipo' => 'DESCUENTO',
+                'monto' => $liq->otros_ingresos_descuento_pension, 'base_calculo' => $liq->otros_ingresos,
+                'formula_aplicada' => "Otros ingresos S/ {$liq->otros_ingresos} × {$tasa}%",
             ];
         }
 

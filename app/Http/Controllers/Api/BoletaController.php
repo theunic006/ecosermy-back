@@ -180,7 +180,7 @@ class BoletaController extends Controller
         $detallesMap = [];
         if ($planilla) {
             $detalles = PlanillaDetalle::where('planilla_id', $planilla->id)
-                ->get(['id', 'empleado_id', 'neto_pagar', 'total_ingresos', 'total_descuentos', 'remuneracion_basica', 'dias_trabajados'])
+                ->get(['id', 'empleado_id', 'sueldo_base', 'neto_pagar', 'total_ingresos', 'total_descuentos', 'remuneracion_basica', 'dias_trabajados'])
                 ->keyBy('empleado_id');
             $detallesMap = $detalles->toArray();
         }
@@ -210,7 +210,7 @@ class BoletaController extends Controller
                 'cargo'               => $emp->cargo?->nombre ?? '',
                 'area'                => $emp->area?->nombre ?? '',
                 'unidad'              => $emp->unidad ?? '',
-                'sueldo_base'         => $emp->sueldo_base,
+                'sueldo_base'         => $detalle['sueldo_base'] ?? $emp->sueldo_base,
                 'situacion'           => $emp->situacion_contractual,
                 'sistema_pensiones'   => $emp->sistemaPension?->nombre ?? '',
                 'tiene_boleta'        => $detalle !== null,

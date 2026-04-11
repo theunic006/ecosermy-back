@@ -15,6 +15,7 @@ use App\Models\HoraExtraDetalle;
 use App\Models\Periodo;
 use App\Models\Planilla;
 use App\Models\PlanillaDetalle;
+use App\Models\EmpleadoSueldoPeriodo;
 use App\Models\VacacionesCobro;
 use App\Services\QuintaCategoriaService;
 use Carbon\Carbon;
@@ -87,20 +88,13 @@ class PlanillaService
                 ->get()
                 ->groupBy('empleado_id');
 
-            // Pre-cargar sueldos históricos desde contratos_historial para el mes/año calculado
-            // Igual que TareoService: usa el contrato vigente en ese período, no el sueldo actual del empleado
-            $primerDia = Carbon::create($anio, $mes, 1)->format('Y-m-d');
-            $ultimoDia  = Carbon::create($anio, $mes)->endOfMonth()->format('Y-m-d');
-            $sueldosHistoricos = ContratoHistorial::whereIn('empleado_id', $empleadoIds)
-                ->where('fecha_inicio', '<=', $ultimoDia)
-                ->where(function ($q) use ($primerDia) {
-                    $q->where('fecha_fin', '>=', $primerDia)
-                      ->orWhereNull('fecha_fin');
-                })
-                ->orderBy('fecha_inicio', 'desc')
+            // Pre-cargar sueldos históricos desde empleado_sueldo_periodo (tabla directa por periodo).
+            // Fallback al sueldo_base del empleado si no hay registro.
+            $sueldosHistoricos = EmpleadoSueldoPeriodo::whereIn('empleado_id', $empleadoIds)
+                ->where('periodo_id', $periodo->id)
                 ->get()
-                ->groupBy('empleado_id')
-                ->map(fn ($contratos) => (float) $contratos->first()->sueldo);
+                ->keyBy('empleado_id')
+                ->map(fn ($r) => (float) $r->sueldo_base);
 
             $totalIngresos = 0;
             $totalDescuentos = 0;

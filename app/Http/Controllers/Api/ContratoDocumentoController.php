@@ -141,7 +141,7 @@ class ContratoDocumentoController extends Controller
         $query = Empleado::with(['cargo', 'area'])
             ->where('situacion_contractual', '!=', 'CESADO')
             ->whereNotNull('contrato_fin')
-            ->whereBetween('contrato_fin', [$hoy, $limite]);
+            ->where('contrato_fin', '<=', $limite);
 
         // Filtrar por unidades permitidas del usuario
         if ($user->unidad && count($user->unidad) > 0) {
@@ -176,7 +176,7 @@ class ContratoDocumentoController extends Controller
                     'situacion_contractual'=> $e->situacion_contractual,
                     'contrato_inicio'      => $e->contrato_inicio?->format('Y-m-d'),
                     'contrato_fin'         => $e->contrato_fin?->format('Y-m-d'),
-                    'dias_restantes'       => (int) now()->startOfDay()->diffInDays($e->contrato_fin?->startOfDay()),
+                    'dias_restantes'       => (int) now()->startOfDay()->diffInDays($e->contrato_fin?->startOfDay(), false),
                     'concepto'             => $e->concepto,
                     'contrato_unidad_id'    => $e->contrato_unidad_id,
                     // Datos del proceso de contrato

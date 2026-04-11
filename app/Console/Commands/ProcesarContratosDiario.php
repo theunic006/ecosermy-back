@@ -108,11 +108,22 @@ class ProcesarContratosDiario extends Command
                 if (!$empleado) continue;
                 if ($empleado->situacion_contractual === 'CESADO') continue;
 
-                // Verificar que NO haya un contrato nuevo con inicio en el futuro o hoy
+                // Verificar que NO haya un contrato vigente:
+                //   a) Con fecha_inicio >= hoy (renovación futura o de hoy)
+                //   b) Ya activo: fecha_inicio <= hoy Y (sin fecha_fin o fecha_fin >= hoy)
                 $tieneRenovacion = ContratoHistorial::where('empleado_id', $empleado->id)
                     ->where('situacion', 'VIGENTE')
                     ->where('id', '!=', $contrato->id)
-                    ->where('fecha_inicio', '>=', $hoy->toDateString())
+                    ->where(function ($q) use ($hoy) {
+                        $q->where('fecha_inicio', '>=', $hoy->toDateString()) // renovación futura
+                          ->orWhere(function ($q2) use ($hoy) {
+                              $q2->where('fecha_inicio', '<=', $hoy->toDateString()) // ya empezó
+                                 ->where(function ($q3) use ($hoy) {
+                                     $q3->whereNull('fecha_fin')                           // indefinido
+                                        ->orWhere('fecha_fin', '>=', $hoy->toDateString()); // aún vigente
+                                 });
+                          });
+                    })
                     ->exists();
 
                 if ($tieneRenovacion) continue;
